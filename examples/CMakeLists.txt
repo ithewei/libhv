@@ -162,11 +162,15 @@ if(WITH_HTTP_SERVER)
     add_executable(http_server_test http_server_test.cpp)
     target_link_libraries(http_server_test ${HV_LIBRARIES})
 
+    # http_server_external_loop
+    add_executable(http_server_external_loop http_server_external_loop.cpp)
+    target_link_libraries(http_server_external_loop ${HV_LIBRARIES})
+
     # websocket_server_test
     add_executable(websocket_server_test websocket_server_test.cpp)
     target_link_libraries(websocket_server_test ${HV_LIBRARIES})
 
-    list(APPEND EXAMPLES http_server_test websocket_server_test)
+    list(APPEND EXAMPLES http_server_test http_server_external_loop websocket_server_test)
 endif()
 
 if(WITH_HTTP_CLIENT)
