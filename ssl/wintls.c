@@ -446,7 +446,7 @@ static int schannel_connect_step2(struct wintls_s* ssl)
         int in_buffer_size = 0;
 
         if (!skip_recv) {
-            int received = __recvwrapper(ssl->fd, buffer_in + offset, TLS_SOCKET_BUFFER_SIZE, 0);
+            int received = __recvwrapper(ssl->fd, buffer_in + offset, TLS_SOCKET_BUFFER_SIZE - offset, 0);
             if (received == SOCKET_ERROR) {
                 if (WSAGetLastError() == WSAEWOULDBLOCK) {
                     ret = HSSL_WANT_READ;
