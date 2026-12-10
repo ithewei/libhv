@@ -103,7 +103,15 @@ public:
         hio_t* io = hio_get(loop_->loop(), connfd);
         assert(io != NULL);
         hio_set_peeraddr(io, remote_addr, SOCKADDR_LEN(remote_addr));
+        // createsocket() may be called from inside the old channel's onclose
+        // (reconnect from a disconnect callback). Replacing channel would drop the
+        // last reference and destroy the channel, and the callback that is running,
+        // before it returns, so release the old one on the next loop iteration.
+        TSocketChannelPtr prev = std::move(channel);
         channel = std::make_shared<TSocketChannel>(io);
+        if (prev) {
+            loop_->queueInLoop([prev]() {});
+        }
         return connfd;
     }
 
