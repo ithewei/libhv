@@ -548,7 +548,7 @@ int hloop_resume(hloop_t* loop) {
 }
 
 hloop_status_e hloop_status(hloop_t* loop) {
-    return loop->status;
+    return (hloop_status_e)loop->status;
 }
 
 void hloop_update_time(hloop_t* loop) {

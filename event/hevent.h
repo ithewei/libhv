@@ -5,6 +5,7 @@
 #include "iowatcher.h"
 #include "rudp.h"
 
+#include "hatomic.h"
 #include "hbuf.h"
 #include "hmutex.h"
 
@@ -46,14 +47,17 @@ QUEUE_DECL(hevent_t, event_queue);
 
 struct hloop_s {
     uint32_t    flags;
-    hloop_status_e status;
+    // hloop_stop(), hloop_pause() and hloop_resume() write the status from the
+    // calling thread while hloop_run() reads it on the loop thread, and any thread
+    // compares tid with its own id, so both are atomic.
+    hatomic_t   status;
     uint64_t    start_ms;       // ms
     uint64_t    start_hrtime;   // us
     uint64_t    end_hrtime;
     uint64_t    cur_hrtime;
     uint64_t    loop_cnt;
     long        pid;
-    long        tid;
+    hatomic_t   tid;
     void*       userdata;
 //private:
     // events
