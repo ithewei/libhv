@@ -5,6 +5,18 @@ HTTP 服务端类
 // HTTP服务类
 class HttpServer {
 
+    // 构造函数
+    HttpServer(HttpService* service = NULL);
+
+    // 使用外部事件循环构造: start() 将监听io挂到该事件循环上, 不创建任何线程,
+    // 由调用方运行事件循环 (EventLoop::run), 或在自己的主循环/tick里调用
+    // hloop_process_events 驱动; 此时 setProcessNum/setThreadNum 无效。
+    // stop() 会关闭本服务的监听和连接, 但不会停止或释放该事件循环 (事件循环的生命周期由调用方负责)。
+    // 注意: stop() 需在事件循环线程调用, 或在事件循环仍在运行时调用;
+    //       gracefulStop() 会阻塞当前线程等待连接关闭, 不要在事件循环线程调用,
+    //       可用 stopAccept() + 继续驱动事件循环直到 connectionNum()==0 再 stop() 代替。
+    HttpServer(EventLoopPtr loop, HttpService* service = NULL);
+
     // 注册HTTP业务类
     void registerHttpService(HttpService* service);
 
@@ -167,3 +179,5 @@ typedef std::function<int(const HttpContextPtr& ctx, http_parser_state state, co
 ```
 
 测试代码见 [examples/http_server_test.cpp](../../examples/http_server_test.cpp)
+
+外部事件循环 (无线程, 由应用主循环驱动) 示例见 [examples/http_server_external_loop.cpp](../../examples/http_server_external_loop.cpp)

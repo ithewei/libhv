@@ -6,6 +6,8 @@
 #include "htime.h"
 #include "hsocket.h"
 
+#include <set>
+
 #include "EventLoop.h"
 using namespace hv;
 
@@ -22,6 +24,15 @@ struct HttpServerPrivdata {
     std::mutex                      mutex_;
     std::shared_ptr<HttpService>    service;
     FileCache                       filecache;
+    // added to the first loop
+    std::vector<htimer_t*>          timers;
+    hidle_t*                        idle;
+    // external loop: not owned by server, so stop() has to clean it up
+    EventLoopPtr                    external_loop;
+    std::set<hio_t*>                connections;
+    bool                            set_tls_loop;
+
+    HttpServerPrivdata() : idle(NULL), set_tls_loop(false) {}
 };
 
 static void on_recv(hio_t* io, void* buf, int readbytes) {
@@ -66,6 +77,11 @@ static void on_close(hio_t* io) {
 
     hevent_set_userdata(io, NULL);
     delete handler;
+
+    HttpServerPrivdata* privdata = server ? (HttpServerPrivdata*)server->privdata : NULL;
+    if (privdata && privdata->external_loop) {
+        privdata->connections.erase(io);
+    }
 
     EventLoop* loop = currentThreadEventLoop;
     if (loop) {
@@ -138,13 +154,14 @@ static void on_accept(hio_t* io) {
     HttpServerPrivdata* privdata = (HttpServerPrivdata*)server->privdata;
     handler->files = &privdata->filecache;
     hevent_set_userdata(io, handler);
+    if (privdata->external_loop) {
+        privdata->connections.insert(io);
+    }
 }
 
-static void loop_thread(void* userdata) {
-    http_server_t* server = (http_server_t*)userdata;
+// NOTE: run in the loop thread
+static void loop_attach(http_server_t* server, const EventLoopPtr& loop) {
     HttpService* service = server->service;
-
-    auto loop = std::make_shared<EventLoop>();
     hloop_t* hloop = loop->loop();
     // http
     if (server->listenfd[0] >= 0) {
@@ -166,14 +183,14 @@ static void loop_thread(void* userdata) {
     if (privdata->loops.size() == 0) {
         // NOTE: fsync logfile when idle
         hlog_disable_fsync();
-        hidle_add(hloop, [](hidle_t*) {
+        privdata->idle = hidle_add(hloop, [](hidle_t*) {
             hlog_fsync();
         }, INFINITE);
 
         // NOTE: add timer to update s_date every 1s
-        htimer_add(hloop, [](htimer_t* timer) {
+        privdata->timers.push_back(htimer_add(hloop, [](htimer_t* timer) {
             gmtime_fmt(hloop_now(hevent_loop(timer)), HttpMessage::s_date);
-        }, 1000);
+        }, 1000));
 
         // document_root
         if (service->document_root.size() > 0 && service->GetStaticFilepath("/").empty()) {
@@ -191,10 +208,18 @@ static void loop_thread(void* userdata) {
                 filecache->RemoveExpiredFileCache();
             },  filecache->expired_time * 1000);
             hevent_set_userdata(timer, filecache);
+            privdata->timers.push_back(timer);
         }
     }
     privdata->loops.push_back(loop);
     privdata->mutex_.unlock();
+}
+
+static void loop_thread(void* userdata) {
+    http_server_t* server = (http_server_t*)userdata;
+
+    auto loop = std::make_shared<EventLoop>();
+    loop_attach(server, loop);
 
     hlogi("EventLoop started, pid=%ld tid=%ld", hv_getpid(), hv_gettid());
     if (server->onWorkerStart) {
@@ -216,6 +241,65 @@ static void WINAPI loop_thread_stdcall(void* userdata) {
     return loop_thread(userdata);
 }
 #endif
+
+// NOTE: run in the external loop thread
+static void external_loop_attach(http_server_t* server) {
+    HttpServerPrivdata* privdata = (HttpServerPrivdata*)server->privdata;
+    const EventLoopPtr& loop = privdata->external_loop;
+    if (loop->loop() == NULL) return;
+    // NOTE: currentThreadEventLoop is set by EventLoop::run,
+    // set it here too if the loop is stepped by hloop_process_events.
+    if (currentThreadEventLoop == NULL) {
+        ThreadLocalStorage::set(ThreadLocalStorage::EVENT_LOOP, loop.get());
+        privdata->set_tls_loop = true;
+    }
+    loop_attach(server, loop);
+    if (server->onWorkerStart) {
+        server->onWorkerStart();
+    }
+}
+
+// NOTE: run in the external loop thread
+static void external_loop_detach(http_server_t* server) {
+    HttpServerPrivdata* privdata = (HttpServerPrivdata*)server->privdata;
+    const EventLoopPtr& loop = privdata->external_loop;
+    hloop_t* hloop = loop->loop();
+    if (hloop == NULL) return;
+    // close listeners
+    for (int i = 0; i < 2; ++i) {
+        if (server->listenfd[i] < 0) continue;
+        hio_t* listenio = hio_get(hloop, server->listenfd[i]);
+        if (listenio) hio_close(listenio);
+        server->listenfd[i] = -1;
+    }
+    // close connections
+    // NOTE: on_close first, because hio_close may be delayed until the
+    // write queue is flushed, after this server has been destroyed.
+    std::set<hio_t*> connections;
+    connections.swap(privdata->connections);
+    for (auto io : connections) {
+        on_close(io);
+        hio_setcb_close(io, NULL);
+        hio_setcb_read(io, NULL);
+        hio_setcb_write(io, NULL);
+        hio_close(io);
+    }
+    // remove timers and idle
+    for (auto timer : privdata->timers) {
+        htimer_del(timer);
+    }
+    privdata->timers.clear();
+    if (privdata->idle) {
+        hidle_del(privdata->idle);
+        privdata->idle = NULL;
+    }
+    if (server->onWorkerStop) {
+        server->onWorkerStop();
+    }
+    if (privdata->set_tls_loop && currentThreadEventLoop == loop.get()) {
+        ThreadLocalStorage::set(ThreadLocalStorage::EVENT_LOOP, NULL);
+    }
+}
 
 /* @workflow:
  * http_server_run -> Listen -> master_workers_run / hthread_create ->
@@ -283,6 +367,19 @@ int http_server_run(http_server_t* server, int wait) {
         server->service = privdata->service.get();
     }
 
+    if (server->external_loop) {
+        // external loop: no threads, the caller runs the loop
+        privdata->external_loop = server->external_loop;
+        if (privdata->external_loop->isInLoopThread()) {
+            external_loop_attach(server);
+        } else {
+            privdata->external_loop->queueInLoop([server]() {
+                external_loop_attach(server);
+            });
+        }
+        return 0;
+    }
+
     if (server->worker_processes) {
         // multi-processes
         return master_workers_run(loop_thread, server, server->worker_processes, server->worker_threads, wait);
@@ -311,6 +408,32 @@ int http_server_run(http_server_t* server, int wait) {
 int http_server_stop(http_server_t* server) {
     HttpServerPrivdata* privdata = (HttpServerPrivdata*)server->privdata;
     if (privdata == NULL) return 0;
+
+    if (privdata->external_loop) {
+        // NOTE: do not stop or free the external loop, it is not owned by server.
+        EventLoopPtr loop = privdata->external_loop;
+        if (loop->isInLoopThread()) {
+            external_loop_detach(server);
+        } else if (loop->loop()) {
+            // wait for detach done in the loop thread
+            std::atomic<bool> detached(false);
+            loop->queueInLoop([server, &detached]() {
+                external_loop_detach(server);
+                detached = true;
+            });
+            while (!detached && loop->loop()) {
+                hv_delay(1);
+            }
+        }
+        if (server->alloced_ssl_ctx && server->ssl_ctx) {
+            hssl_ctx_free(server->ssl_ctx);
+            server->alloced_ssl_ctx = 0;
+            server->ssl_ctx = NULL;
+        }
+        delete privdata;
+        server->privdata = NULL;
+        return 0;
+    }
 
 #ifdef OS_UNIX
     if (server->worker_processes) {

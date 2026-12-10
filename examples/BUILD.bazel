@@ -139,6 +139,12 @@ cc_binary(
 )
 
 cc_binary(
+    name = "http_server_external_loop",
+    srcs = ["http_server_external_loop.cpp"],
+    deps = ["//:hv"]
+)
+
+cc_binary(
     name = "websocket_server_test",
     srcs = ["websocket_server_test.cpp"],
     deps = ["//:hv"]
@@ -239,7 +245,7 @@ filegroup(
         "//:with_http": [":wrk"],
         "//conditions:default": [],
     }) + select({
-        "//:with_http_server": [":http_server_test", ":websocket_server_test"],
+        "//:with_http_server": [":http_server_test", ":http_server_external_loop", ":websocket_server_test"],
         "//conditions:default": [],
     }) + select({
         "//:with_http_client": [":curl", ":wget", ":consul", ":http_client_test", ":websocket_client_test"],
