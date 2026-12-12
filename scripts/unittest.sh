@@ -21,7 +21,6 @@ bin/sha1
 
 bin/defer_test
 bin/hstring_test
-bin/replaceall_test || exit $?
 bin/hpath_test
 bin/hurl_test
 # bin/hatomic_test

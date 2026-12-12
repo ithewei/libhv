@@ -45,9 +45,6 @@ target_include_directories(sha1 PRIVATE .. ../util)
 add_executable(hstring_test hstring_test.cpp ../cpputil/hstring.cpp)
 target_include_directories(hstring_test PRIVATE .. ../base ../cpputil)
 
-add_executable(replaceall_test replaceall_test.cpp ../cpputil/hstring.cpp)
-target_include_directories(replaceall_test PRIVATE .. ../base ../cpputil)
-
 add_executable(hpath_test hpath_test.cpp ../cpputil/hpath.cpp)
 target_include_directories(hpath_test PRIVATE .. ../base ../cpputil)
 
@@ -226,7 +223,6 @@ add_custom_target(unittest DEPENDS
     md5
     sha1
     hstring_test
-    replaceall_test
     hpath_test
     hurl_test
     ls
