@@ -193,6 +193,7 @@ std::string replace(const std::string& str, const std::string& find, const std::
 }
 
 std::string replaceAll(const std::string& str, const std::string& find, const std::string& rep) {
+    if (find.empty()) return str;
     std::string::size_type pos = 0;
     std::string::size_type a = find.size();
     std::string::size_type b = rep.size();
