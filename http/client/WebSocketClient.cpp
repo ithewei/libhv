@@ -29,7 +29,7 @@ WebSocketClient::~WebSocketClient() {
 }
 
 /*
- * ParseUrl => createsocket => start =>
+ * ParseUrl => record target => start (createsocket on the loop thread) =>
  * TCP::onConnection => websocket_handshake => WS::onopen =>
  * TCP::onMessage => WebSocketParser => WS::onmessage =>
  * TCP::onConnection => WS::onclose
@@ -54,10 +54,19 @@ int WebSocketClient::open(const char* _url, const http_headers& headers) {
     http_req_->url = "http" + url.substr(2, -1);
     http_req_->ParseUrl();
 
-    int connfd = createsocket(http_req_->port, http_req_->host.c_str());
-    if (connfd < 0) {
-        hloge("createsocket %s:%d return %d!", http_req_->host.c_str(), http_req_->port, connfd);
-        return connfd;
+    // Record the target only. The socket is created by startConnect() on the
+    // loop thread, after the close() above has run there: creating it here for an
+    // IP literal would replace (and free) the old channel on the caller's thread
+    // while the loop thread is still closing it.
+    remote_host = http_req_->host;
+    remote_port = http_req_->port;
+    memset(&remote_addr, 0, sizeof(remote_addr));
+    if (is_ipaddr(remote_host.c_str())) {
+        int ret = sockaddr_set_ipport(&remote_addr, remote_host.c_str(), remote_port);
+        if (ret != 0) {
+            hloge("invalid address %s:%d", remote_host.c_str(), remote_port);
+            return NABS(ret);
+        }
     }
 
     // wss
