@@ -219,8 +219,9 @@ int WebSocketClient::send(const std::string& msg) {
 }
 
 int WebSocketClient::send(const char* buf, int len, enum ws_opcode opcode) {
-    if (channel == NULL) return -1;
-    return channel->send(buf, len, opcode);
+    auto ch = getChannel();
+    if (ch == NULL) return -1;
+    return ch->send(buf, len, opcode);
 }
 
 }

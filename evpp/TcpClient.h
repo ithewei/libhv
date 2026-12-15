@@ -7,6 +7,8 @@
 #include "herr.h"
 #include "hdns.h"
 
+#include <mutex>
+
 #include "EventLoopThread.h"
 #include "Channel.h"
 
@@ -103,7 +105,14 @@ public:
         hio_t* io = hio_get(loop_->loop(), connfd);
         assert(io != NULL);
         hio_set_peeraddr(io, remote_addr, SOCKADDR_LEN(remote_addr));
-        channel = std::make_shared<TSocketChannel>(io);
+        auto newch = std::make_shared<TSocketChannel>(io);
+        TSocketChannelPtr prev;
+        {
+            std::lock_guard<std::mutex> lock(channel_mutex_);
+            prev = std::move(channel);
+            channel = std::move(newch);
+        }
+        // prev is released here, outside the lock.
         return connfd;
     }
 
@@ -130,7 +139,8 @@ public:
 
     // closesocket thread-safe
     void closesocket() {
-        if (channel && channel->status != SocketChannel::CLOSED) {
+        auto ch = getChannel();
+        if (ch && ch->status != SocketChannel::CLOSED) {
             loop_->runInLoop([this](){
                 cancelDnsQuery();
                 if (channel) {
@@ -209,7 +219,9 @@ public:
     // contract without fabricating a real socket.
     void onDnsResolveFailed() {
         if (channel == NULL) {
-            channel = std::make_shared<TSocketChannel>((hio_t*)NULL);
+            auto newch = std::make_shared<TSocketChannel>((hio_t*)NULL);
+            std::lock_guard<std::mutex> lock(channel_mutex_);
+            channel = std::move(newch);
         }
         // record the reason so the user can distinguish it via channel->error()
         // (there is no io_ to carry the error on the first-attempt path).
@@ -335,15 +347,25 @@ public:
         loop_->runInLoop(std::bind(&TcpClientEventLoopTmpl::startConnect, this));
     }
 
+    // getChannel thread-safe: a copy of the current channel, or NULL.
+    // channel is replaced on the loop thread (reconnect), so other threads must
+    // not read the member directly.
+    TSocketChannelPtr getChannel() {
+        std::lock_guard<std::mutex> lock(channel_mutex_);
+        return channel;
+    }
+
     bool isConnected() {
-        if (channel == NULL) return false;
-        return channel->isConnected();
+        auto ch = getChannel();
+        if (ch == NULL) return false;
+        return ch->isConnected();
     }
 
     // send thread-safe
     int send(const void* data, int size) {
-        if (!isConnected()) return -1;
-        return channel->write(data, size);
+        auto ch = getChannel();
+        if (ch == NULL || !ch->isConnected()) return -1;
+        return ch->write(data, size);
     }
     int send(Buffer* buf) {
         return send(buf->data(), buf->size());
@@ -439,7 +461,9 @@ public:
     }
 
 public:
+    // Written on the loop thread under channel_mutex_; other threads use getChannel().
     TSocketChannelPtr       channel;
+    std::mutex              channel_mutex_;
 
     std::string             remote_host;
     int                     remote_port;
