@@ -180,6 +180,11 @@ public:
         _offset = _size = 0;
     }
 
+    void cleanup() {
+        HBuf::cleanup();
+        clear();
+    }
+
     void prepend(void* ptr, size_t len) {
         push_front(ptr, len);
     }
@@ -244,6 +249,11 @@ public:
     }
 
     void clear() {_head = _tail = _size = 0;}
+
+    void cleanup() {
+        HBuf::cleanup();
+        clear();
+    }
 
     size_t size() {return _size;}
 
