@@ -50,6 +50,10 @@ typedef struct http_server_s {
     void* userdata;
     int listenfd[2]; // 0: http, 1: https
     void* privdata;
+    // @brief run on this external event loop instead of creating own loops/threads.
+    //        The caller runs (or steps) the loop and owns its lifetime;
+    //        worker_processes/worker_threads are ignored.
+    std::shared_ptr<hv::EventLoop> external_loop;
     // hooks
     std::function<void()> onWorkerStart;
     std::function<void()> onWorkerStop;
@@ -93,9 +97,14 @@ typedef struct http_server_s {
 } http_server_t;
 
 // @param wait: Whether to occupy current thread
+// NOTE: with external_loop, never blocks and starts no threads:
+//       the listen io is attached to external_loop, the caller runs it.
 HV_EXPORT int http_server_run(http_server_t* server, int wait = 1);
 
 // NOTE: stop all loops and join all threads
+// NOTE: with external_loop, closes the listeners and connections of this server,
+//       but does not stop or free external_loop.
+//       Call it in the loop thread, or while the loop is still being run.
 HV_EXPORT int http_server_stop(http_server_t* server);
 
 // Graceful shutdown: stop accepting new connections/requests, then close.
@@ -133,6 +142,22 @@ int main() {
     server.run(":8080");
     return 0;
 }
+
+// Run on an external event loop stepped by the application:
+// @see examples/http_server_external_loop.cpp
+int main() {
+    HttpService service;
+    hloop_t* hloop = hloop_new(0);
+    HttpServer server(std::make_shared<EventLoop>(hloop), &service);
+    server.start(":8080");
+    while (running) {
+        hloop_process_events(hloop, 0);
+        // application tick
+    }
+    server.stop();
+    hloop_free(&hloop);
+    return 0;
+}
 */
 
 namespace hv {
@@ -142,6 +167,16 @@ public:
     HttpServer(HttpService* service = NULL)
         : http_server_t()
     {
+        this->service = service;
+    }
+    // Run on an external EventLoop: start() attaches the listen io to it,
+    // no threads are created; the caller runs (or steps) the loop.
+    // NOTE: stop() closes the listeners and connections of this server,
+    //       but does not stop or free that loop.
+    HttpServer(std::shared_ptr<hv::EventLoop> loop, HttpService* service = NULL)
+        : http_server_t()
+    {
+        this->external_loop = loop;
         this->service = service;
     }
     ~HttpServer() { stop(); }

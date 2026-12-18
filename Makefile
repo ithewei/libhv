@@ -109,7 +109,7 @@ endif
 ifeq ($(WITH_HTTP), yes)
 EXAMPLES += wrk
 ifeq ($(WITH_HTTP_SERVER), yes)
-EXAMPLES += http_server_test websocket_server_test
+EXAMPLES += http_server_test http_server_external_loop websocket_server_test
 endif
 ifeq ($(WITH_HTTP_CLIENT), yes)
 EXAMPLES += curl wget consul http_client_test websocket_client_test
@@ -302,6 +302,9 @@ wget: prepare
 http_server_test: prepare
 	$(MAKEF) TARGET=$@ SRCDIRS="$(LIBHV_SRCDIRS)" SRCS="examples/http_server_test.cpp"
 
+http_server_external_loop: prepare
+	$(MAKEF) TARGET=$@ SRCDIRS="$(LIBHV_SRCDIRS)" SRCS="examples/http_server_external_loop.cpp"
+
 http_client_test: prepare
 	$(MAKEF) TARGET=$@ SRCDIRS="$(CORE_SRCDIRS) util cpputil evpp http http/client" SRCS="examples/http_client_test.cpp"
 
@@ -419,6 +422,13 @@ ifeq ($(WITH_EVPP), yes)
 endif
 ifeq ($(WITH_HTTP), yes)
 	$(CXX) -g -Wall -O0 -std=c++11 -I. -Ibase -Ihttp -o bin/websocket_parser_test unittest/websocket_parser_test.cpp -Llib -lhv -pthread
+ifeq ($(WITH_EVPP), yes)
+ifeq ($(WITH_HTTP_SERVER), yes)
+ifeq ($(WITH_HTTP_CLIENT), yes)
+	$(CXX) -g -Wall -O0 -std=c++11 -I. -Ibase -Issl -Ievent -Icpputil -Ievpp -Ihttp -Ihttp/server -Ihttp/client -o bin/http_server_external_loop_test unittest/http_server_external_loop_test.cpp -Llib -lhv -pthread
+endif
+endif
+endif
 endif
 ifeq ($(WITH_EVPP), yes)
 ifeq ($(WITH_REDIS), yes)

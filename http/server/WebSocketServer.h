@@ -34,6 +34,12 @@ public:
     {
         this->ws = service;
     }
+    // Run on an external EventLoop, see HttpServer(loop, service)
+    WebSocketServer(std::shared_ptr<hv::EventLoop> loop, WebSocketService* service = NULL)
+        : HttpServer(loop)
+    {
+        this->ws = service;
+    }
     ~WebSocketServer() { stop(); }
 
     void registerWebSocketService(WebSocketService* service) {

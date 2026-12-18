@@ -141,6 +141,10 @@ int hloop_process_events(hloop_t* loop, int timeout_ms) {
     // ios -> timers -> idles
     int nios, ntimers, nidles;
     nios = ntimers = nidles = 0;
+    // NOTE: hloop_process_events may be called directly to step a loop that
+    // is not driven by hloop_run (its status stays HLOOP_STATUS_STOP),
+    // so only quit early if the loop was stopped during this iteration.
+    hloop_status_e status = loop->status;
 
     // calc blocktime
     int32_t blocktime_ms = timeout_ms;
@@ -167,7 +171,7 @@ int hloop_process_events(hloop_t* loop, int timeout_ms) {
     }
     hloop_update_time(loop);
     // wakeup by hloop_stop
-    if (loop->status == HLOOP_STATUS_STOP) {
+    if (loop->status == HLOOP_STATUS_STOP && status != HLOOP_STATUS_STOP) {
         return 0;
     }
 

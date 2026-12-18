@@ -5,6 +5,12 @@ WebSocket 服务端类
 // WebSocketServer 继承自 HttpServer
 class WebSocketServer : public HttpServer {
 
+    // 构造函数
+    WebSocketServer(WebSocketService* service = NULL);
+
+    // 使用外部事件循环构造, 同 HttpServer(EventLoopPtr loop, HttpService* service)
+    WebSocketServer(EventLoopPtr loop, WebSocketService* service = NULL);
+
     // 注册WebSocket业务类
     void registerWebSocketService(WebSocketService* service);
 

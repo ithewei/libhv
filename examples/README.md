@@ -17,6 +17,7 @@
 ├── htimer_test.c           定时器测试代码
 ├── http_client_test.c      HTTP客户端测试代码
 ├── http_server_test.c      HTTP服务端测试代码
+├── http_server_external_loop.cpp HTTP服务端运行在外部事件循环(由应用主循环驱动)示例
 ├── nc.c                    网络连接工具
 ├── pipe_test.c             pipe示例代码
 ├── socks5_proxy_server.c   SOCKS5代理服务
