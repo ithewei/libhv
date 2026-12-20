@@ -471,9 +471,9 @@ int hloop_run(hloop_t* loop) {
     if (loop == NULL) return -1;
     if (loop->status == HLOOP_STATUS_RUNNING) return -2;
 
-    loop->status = HLOOP_STATUS_RUNNING;
     loop->pid = hv_getpid();
     loop->tid = hv_gettid();
+    loop->status = HLOOP_STATUS_RUNNING;
     hlogd("hloop_run tid=%ld", loop->tid);
 
     if (loop->intern_nevents == 0) {
