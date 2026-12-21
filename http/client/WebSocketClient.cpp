@@ -13,63 +13,11 @@ WebSocketClient::WebSocketClient(EventLoopPtr loop)
     state = WS_CLOSED;
     ping_interval = DEFAULT_WS_PING_INTERVAL;
     ping_cnt = 0;
-}
 
-WebSocketClient::~WebSocketClient() {
-    // Detach the channel's close callback before teardown. ~TcpClientTmpl (base)
-    // and the channel dtor run ~Channel -> close() -> the onclose lambda, which
-    // was set to [this]{ notifyDisconnectThenReconnect(); } and captures this
-    // TcpClient. During destruction (e.g. a Lua __gc dropping a still-open ws)
-    // that would touch a partially-destroyed object (UAF). Clearing onclose makes
-    // Channel::on_close a no-op (mirrors AsyncHttpClient::~AsyncHttpClient).
-    if (channel) {
-        channel->onclose = NULL;
-    }
-    stop();
-}
-
-/*
- * ParseUrl => createsocket => start =>
- * TCP::onConnection => websocket_handshake => WS::onopen =>
- * TCP::onMessage => WebSocketParser => WS::onmessage =>
- * TCP::onConnection => WS::onclose
- */
-int WebSocketClient::open(const char* _url, const http_headers& headers) {
-    close();
-
-    // ParseUrl
-    if (_url) {
-        if (strncmp(_url, "ws", 2) != 0) {
-            url = "ws://";
-            url += _url;
-        } else {
-            url = _url;
-        }
-    }
-    hlogi("%s", url.c_str());
-    if (!http_req_) {
-        http_req_ = std::make_shared<HttpRequest>();
-    }
-    // ws => http
-    http_req_->url = "http" + url.substr(2, -1);
-    http_req_->ParseUrl();
-
-    int connfd = createsocket(http_req_->port, http_req_->host.c_str());
-    if (connfd < 0) {
-        hloge("createsocket %s:%d return %d!", http_req_->host.c_str(), http_req_->port, connfd);
-        return connfd;
-    }
-
-    // wss
-    bool wss = strncmp(url.c_str(), "wss", 3) == 0;
-    if (wss && !http_req_->IsProxy()) {
-        withTLS();
-    }
-
-    for (auto& header : headers) {
-        http_req_->headers[header.first] = header.second;
-    }
-
+    // Installed once: the bodies only read members that open() prepares before
+    // start(). Reassigning these from open() would write a std::function that the
+    // loop thread may be executing (open() from onclose, or a redirect from inside
+    // onMessage).
     onConnection = [this](const WebSocketChannelPtr& channel) {
         if (channel->isConnected()) {
             state = CONNECTED;
@@ -202,6 +150,62 @@ int WebSocketClient::open(const char* _url, const http_headers& headers) {
             }
         }
     };
+}
+
+WebSocketClient::~WebSocketClient() {
+    // Detach the channel's close callback before teardown. ~TcpClientTmpl (base)
+    // and the channel dtor run ~Channel -> close() -> the onclose lambda, which
+    // was set to [this]{ notifyDisconnectThenReconnect(); } and captures this
+    // TcpClient. During destruction (e.g. a Lua __gc dropping a still-open ws)
+    // that would touch a partially-destroyed object (UAF). Clearing onclose makes
+    // Channel::on_close a no-op (mirrors AsyncHttpClient::~AsyncHttpClient).
+    if (channel) {
+        channel->onclose = NULL;
+    }
+    stop();
+}
+
+/*
+ * ParseUrl => createsocket => start =>
+ * TCP::onConnection => websocket_handshake => WS::onopen =>
+ * TCP::onMessage => WebSocketParser => WS::onmessage =>
+ * TCP::onConnection => WS::onclose
+ */
+int WebSocketClient::open(const char* _url, const http_headers& headers) {
+    close();
+
+    // ParseUrl
+    if (_url) {
+        if (strncmp(_url, "ws", 2) != 0) {
+            url = "ws://";
+            url += _url;
+        } else {
+            url = _url;
+        }
+    }
+    hlogi("%s", url.c_str());
+    if (!http_req_) {
+        http_req_ = std::make_shared<HttpRequest>();
+    }
+    // ws => http
+    http_req_->url = "http" + url.substr(2, -1);
+    http_req_->ParseUrl();
+
+    int connfd = createsocket(http_req_->port, http_req_->host.c_str());
+    if (connfd < 0) {
+        hloge("createsocket %s:%d return %d!", http_req_->host.c_str(), http_req_->port, connfd);
+        return connfd;
+    }
+
+    // wss
+    bool wss = strncmp(url.c_str(), "wss", 3) == 0;
+    if (wss && !http_req_->IsProxy()) {
+        withTLS();
+    }
+
+    for (auto& header : headers) {
+        http_req_->headers[header.first] = header.second;
+    }
 
     state = CONNECTING;
     start();
