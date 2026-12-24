@@ -265,9 +265,16 @@ static int http_client_ssl_handshake(http_client_t* cli, int connfd, const char*
     if (cli->ssl == NULL) {
         return NABS(ERR_NEW_SSL);
     }
+#ifdef WITH_WINTLS
+    // wintls uses the target name for Schannel certificate hostname/IP validation as well as SNI.
+    if (sni_host && sni_host[0]) {
+        hssl_set_sni_hostname(cli->ssl, sni_host);
+    }
+#else
     if (sni_host && !is_ipaddr(sni_host)) {
         hssl_set_sni_hostname(cli->ssl, sni_host);
     }
+#endif
 #ifdef WITH_OPENSSL
     // Offer ALPN "h2" only when HTTP/2 is intended, so an h2-capable server
     // negotiates it (real https servers require ALPN, not prior-knowledge).

@@ -99,10 +99,21 @@ static inline PCCERT_CONTEXT getservercert(const char* path)
     return NULL;
 }
 
+typedef struct {
+    CredHandle cred;
+    short verify_peer;
+} wintls_ctx_t;
+
+static CredHandle* wintls_ctx_cred(hssl_ctx_t ssl_ctx)
+{
+    return ssl_ctx ? &((wintls_ctx_t*)ssl_ctx)->cred : NULL;
+}
+
 hssl_ctx_t hssl_ctx_new(hssl_ctx_opt_t* opt)
 {
     SECURITY_STATUS SecStatus;
     TimeStamp Lifetime;
+    wintls_ctx_t* hCtx = NULL;
     CredHandle* hCred = NULL;
     SCHANNEL_CRED credData = { 0 };
     TCHAR unisp_name[] = UNISP_NAME;
@@ -157,10 +168,12 @@ hssl_ctx_t hssl_ctx_new(hssl_ctx_opt_t* opt)
     // credData.dwMaximumCipherStrength = -1;
 
     //-------------------------------------------------------
-    hCred = (CredHandle*)malloc(sizeof(CredHandle));
-    if (hCred == NULL) {
+    hCtx = (wintls_ctx_t*)calloc(1, sizeof(wintls_ctx_t));
+    if (hCtx == NULL) {
         return NULL;
     }
+    hCtx->verify_peer = (opt && opt->verify_peer) ? 1 : 0;
+    hCred = &hCtx->cred;
 
     SecStatus = AcquireCredentialsHandle(NULL, unisp_name, credflag, NULL, &credData, NULL, NULL, hCred, &Lifetime);
     if (SecStatus == SEC_E_OK) {
@@ -174,19 +187,21 @@ hssl_ctx_t hssl_ctx_new(hssl_ctx_opt_t* opt)
 #endif
     } else {
         printe("ERROR: AcquireCredentialsHandle: 0x%x\n", SecStatus);
-        free(hCred);
-        hCred = NULL;
+        free(hCtx);
+        hCtx = NULL;
     }
-    return hCred;
+    return hCtx;
 }
 
 void hssl_ctx_free(hssl_ctx_t ssl_ctx)
 {
-    SECURITY_STATUS sec_status = FreeCredentialsHandle(ssl_ctx);
+    wintls_ctx_t* ctx = (wintls_ctx_t*)ssl_ctx;
+    if (!ctx) return;
+    SECURITY_STATUS sec_status = FreeCredentialsHandle(&ctx->cred);
     if (sec_status != SEC_E_OK) {
         printe("free_cred_handle FreeCredentialsHandle %d\n", sec_status);
     }
-    free(ssl_ctx);
+    free(ctx);
 }
 
 static void init_sec_buffer(SecBuffer* secure_buffer, unsigned long type, unsigned long len, void* buffer)
@@ -329,7 +344,7 @@ int hssl_accept(hssl_t ssl)
     if (secure_buffer_in[0].cbBuffer == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK) {
         ret = HSSL_WANT_READ;
     } else if (secure_buffer_in[0].cbBuffer > 0) {
-        SECURITY_STATUS sec_status = AcceptSecurityContext(winssl->ssl_ctx, winssl->state2 == 0 ? NULL : &winssl->sechandle, &secure_buffer_desc_in,
+        SECURITY_STATUS sec_status = AcceptSecurityContext(wintls_ctx_cred(winssl->ssl_ctx), winssl->state2 == 0 ? NULL : &winssl->sechandle, &secure_buffer_desc_in,
             context_requirements, 0, &winssl->sechandle, &secure_buffer_desc_out, &context_attributes, &life_time);
 
         winssl->state2 = 1;
@@ -397,14 +412,15 @@ static int schannel_connect_step1(struct wintls_s* ssl)
     SecBufferDesc secure_buffer_desc_out = { 0 };
     init_sec_buffer_desc(&secure_buffer_desc_out, SECBUFFER_VERSION, 1, secure_buffer_out);
 
-    SECURITY_STATUS sec_status = InitializeSecurityContext(ssl->ssl_ctx, NULL, ssl->sni, context_requirements, 0, 0, NULL, 0, &ssl->sechandle,
+    SECURITY_STATUS sec_status = InitializeSecurityContext(wintls_ctx_cred(ssl->ssl_ctx), NULL, ssl->sni, context_requirements, 0, 0, NULL, 0, &ssl->sechandle,
         &secure_buffer_desc_out, &context_attributes, &life_time);
 
     if (sec_status != SEC_I_CONTINUE_NEEDED) {
         printe("1InitializeSecurityContext: %x\n", sec_status);
+        ret = HSSL_ERROR;
     }
 
-    if (secure_buffer_out[0].cbBuffer > 0) {
+    if (ret == 0 && secure_buffer_out[0].cbBuffer > 0) {
         int rc = __sendwrapper(ssl->fd, (const char*)secure_buffer_out[0].pvBuffer, secure_buffer_out[0].cbBuffer, 0);
         if (rc != secure_buffer_out[0].cbBuffer) {
             // TODO: Handle the error
@@ -423,7 +439,8 @@ static int schannel_connect_step2(struct wintls_s* ssl)
 {
     int ret = HSSL_ERROR;
     ULONG context_attributes = 0;
-    bool verify_server_cert = 0;
+    wintls_ctx_t* ctx = (wintls_ctx_t*)ssl->ssl_ctx;
+    bool verify_server_cert = (ctx && ctx->verify_peer) ? 1 : 0;
 
     unsigned long context_requirements = ISC_REQ_SEQUENCE_DETECT | ISC_REQ_REPLAY_DETECT | ISC_REQ_CONFIDENTIALITY | ISC_REQ_ALLOCATE_MEMORY | ISC_REQ_STREAM;
     if (!verify_server_cert) {
@@ -483,7 +500,7 @@ static int schannel_connect_step2(struct wintls_s* ssl)
         SecBufferDesc secure_buffer_desc_out = { 0 };
         init_sec_buffer_desc(&secure_buffer_desc_out, SECBUFFER_VERSION, 3, secure_buffer_out);
         printd("h2:%d\n", in_buffer_size);
-        SECURITY_STATUS sec_status = InitializeSecurityContext(ssl->ssl_ctx, &ssl->sechandle, ssl->sni, context_requirements, 0, 0, &secure_buffer_desc_in, 0,
+        SECURITY_STATUS sec_status = InitializeSecurityContext(wintls_ctx_cred(ssl->ssl_ctx), &ssl->sechandle, ssl->sni, context_requirements, 0, 0, &secure_buffer_desc_in, 0,
             &ssl->sechandle, &secure_buffer_desc_out, &context_attributes, &life_time);
 
         printd("h2 0x%x inbuf[1] type=%d %d inbuf[0]=%d\n", sec_status, secure_buffer_in[1].BufferType, secure_buffer_in[1].cbBuffer, secure_buffer_in[0].cbBuffer);
