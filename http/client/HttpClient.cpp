@@ -1,5 +1,6 @@
 #include "HttpClient.h"
 
+#include <atomic>
 #include <mutex>
 
 #ifdef WITH_CURL
@@ -44,7 +45,7 @@ struct http_client_s {
     CURL* curl;
 #endif
     // for sync
-    int             fd;
+    std::atomic<int> fd;
     unsigned int    keepalive_requests;
     hssl_t          ssl;
     hssl_ctx_t      ssl_ctx;
@@ -92,7 +93,10 @@ struct http_client_s {
             hssl_free(ssl);
             ssl = NULL;
         }
-        SAFE_CLOSESOCKET(fd);
+        int oldfd = fd.exchange(-1);
+        if (oldfd >= 0) {
+            closesocket(oldfd);
+        }
     }
 };
 
@@ -437,6 +441,24 @@ int http_client_connect(http_client_t* cli, const char* host, int port, int http
 int http_client_close(http_client_t* cli) {
     if (cli == NULL) return 0;
     cli->Close();
+    return 0;
+}
+
+int http_client_shutdown(http_client_t* cli) {
+    if (cli == NULL) return 0;
+#if defined(OS_WIN)
+    // On Windows shutdown() does not wake a thread blocked in recv(); closesocket() does.
+    // Take ownership of the fd so the later Close() from the transfer thread won't close it twice.
+    int fd = cli->fd.exchange(-1);
+    if (fd >= 0) {
+        closesocket(fd);
+    }
+#else
+    int fd = cli->fd.load();
+    if (fd >= 0) {
+        shutdown(fd, SHUT_RDWR);
+    }
+#endif
     return 0;
 }
 

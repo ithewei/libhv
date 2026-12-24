@@ -80,6 +80,12 @@ HV_EXPORT int http_client_send_data(http_client_t* cli, const char* data, int si
 HV_EXPORT int http_client_recv_data(http_client_t* cli, char* data, int size);
 HV_EXPORT int http_client_recv_response(http_client_t* cli, HttpResponse* resp);
 HV_EXPORT int http_client_close(http_client_t* cli);
+// Thread-safe: interrupt an in-flight synchronous send/recv blocked on the socket
+// (e.g. cancel from another thread) without freeing the client. On Windows the
+// socket is closed (closesocket) so a thread blocked in recv() wakes immediately;
+// on POSIX shutdown(SHUT_RDWR) is used. The request then returns an error or short
+// body; caller decides it was canceled.
+HV_EXPORT int http_client_shutdown(http_client_t* cli);
 
 namespace hv {
 
@@ -163,7 +169,10 @@ public:
         return http_client_recv_response(client_.get(), resp);
     }
     int close() {
-        return http_client_close(client_.get());        
+        return http_client_close(client_.get());
+    }
+    int shutdown() {
+        return http_client_shutdown(client_.get());
     }
 
 private:
