@@ -52,7 +52,7 @@ struct http_client_s {
     HttpParserPtr   parser;
     HttpConnKey     conn_key;
     // for async
-    std::mutex                              mutex_;
+    std::once_flag                          async_client_once_;
     std::shared_ptr<hv::AsyncHttpClient>    async_client_;
 
     http_client_s() {
@@ -942,13 +942,9 @@ int http_client_send(HttpRequest* req, HttpResponse* resp) {
 
 // below for async
 static int http_client_exec_async(http_client_t* cli, HttpRequestPtr req, HttpResponseCallback resp_cb) {
-    if (cli->async_client_ == NULL) {
-        cli->mutex_.lock();
-        if (cli->async_client_ == NULL) {
-            cli->async_client_ = std::make_shared<hv::AsyncHttpClient>();
-        }
-        cli->mutex_.unlock();
-    }
+    std::call_once(cli->async_client_once_, [cli]() {
+        cli->async_client_ = std::make_shared<hv::AsyncHttpClient>();
+    });
 
     return cli->async_client_->send(req, std::move(resp_cb));
 }
@@ -968,17 +964,13 @@ static void hv_destroy_default_async_http_client() {
     }
 }
 static http_client_t* hv_default_async_http_client() {
-    static std::mutex s_mutex;
-    if (s_async_http_client == NULL) {
-        s_mutex.lock();
-        if (s_async_http_client == NULL) {
-            hlogi("create default http async client");
-            s_async_http_client = http_client_new();
-            // NOTE: I have No better idea
-            atexit(hv_destroy_default_async_http_client);
-        }
-        s_mutex.unlock();
-    }
+    static std::once_flag s_once;
+    std::call_once(s_once, []() {
+        hlogi("create default http async client");
+        s_async_http_client = http_client_new();
+        // NOTE: I have No better idea
+        atexit(hv_destroy_default_async_http_client);
+    });
     return s_async_http_client;
 }
 
