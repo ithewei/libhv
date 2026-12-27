@@ -133,9 +133,13 @@ public:
 
     virtual int start() {
         if (status == STOP) {
+            // set RUNNING before the thread exists, so that stop() called during doPrepare() is not overwritten
+            setStatus(RUNNING);
             thread = std::thread([this] {
-                if (!doPrepare()) return;
-                setStatus(RUNNING);
+                if (!doPrepare()) {
+                    setStatus(STOP);
+                    return;
+                }
                 run();
                 setStatus(STOP);
                 if (!doFinish()) return;
