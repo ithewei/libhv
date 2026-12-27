@@ -21,7 +21,14 @@ int AsyncHttpClient::checkTaskCancelOrTimeout(const HttpClientTaskPtr& task) {
         return -1;
     }
 
-    uint64_t now_hrtime = hloop_now_hrtime(EventLoopThread::hloop());
+    // A task queued before ~AsyncHttpClient() can still run after stop() has
+    // detached the hloop_t from the EventLoop; treat that as cancelled.
+    hloop_t* loop = EventLoopThread::hloop();
+    if (loop == NULL) {
+        return -1;
+    }
+
+    uint64_t now_hrtime = hloop_now_hrtime(loop);
     int elapsed = (now_hrtime - task->start_time) / 1000;
     int timeout_ms = req->timeout * 1000;
     if (timeout_ms > 0 && elapsed >= timeout_ms) {
@@ -122,7 +129,13 @@ int AsyncHttpClient::startConnect(const HttpClientTaskPtr& task, const sockaddr_
         perror("socket");
         return -30;
     }
-    hio_t* connio = hio_get(EventLoopThread::hloop(), connfd);
+    // Same as checkTaskCancelOrTimeout(): the hloop_t may be detached by stop().
+    hloop_t* loop = EventLoopThread::hloop();
+    if (loop == NULL) {
+        closesocket(connfd);
+        return -1;
+    }
+    hio_t* connio = hio_get(loop, connfd);
     assert(connio != NULL);
     hio_set_peeraddr(connio, &peeraddr.sa, sockaddr_len(&peeraddr));
     const SocketChannelPtr& channel = addChannel(connio);

@@ -53,16 +53,17 @@ public:
     }
 
     hloop_t* loop() {
-        return loop_;
+        return loop_.load();
     }
 
     // @brief Run loop forever
     void run() {
-        if (loop_ == NULL) return;
+        hloop_t* loop = loop_.load();
+        if (loop == NULL) return;
         if (status() == kRunning) return;
         ThreadLocalStorage::set(ThreadLocalStorage::EVENT_LOOP, this);
         setStatus(kRunning);
-        hloop_run(loop_);
+        hloop_run(loop);
         setStatus(kStopped);
         if (ThreadLocalStorage::get(ThreadLocalStorage::EVENT_LOOP) == this) {
             ThreadLocalStorage::set(ThreadLocalStorage::EVENT_LOOP, NULL);
@@ -75,46 +76,54 @@ public:
         // otherwise have nulled loop_ itself. A non-owned (external) loop is left
         // untouched — the caller owns its lifetime.
         if (is_loop_owner) {
-            loop_ = NULL;
+            // stop() may already have cleared loop_ from another thread.
+            hloop_t* expected = loop;
+            loop_.compare_exchange_strong(expected, NULL);
         }
     }
 
     // stop thread-safe
     void stop() {
-        if (loop_ == NULL) return;
+        // loop_ is atomic: exchange() lets exactly one caller (the owner thread,
+        // a destructor, or the loop thread itself) take the hloop_t and stop it,
+        // while the loop thread may concurrently read loop_ (e.g. in run(),
+        // isInLoopThread() or a task that queued before stop()).
+        hloop_t* loop = loop_.exchange(NULL);
+        if (loop == NULL) return;
         if (status() < kRunning) {
             if (is_loop_owner) {
-                hloop_free(&loop_);
+                hloop_free(&loop);
             }
-            loop_ = NULL;
             return;
         }
         setStatus(kStopping);
-        hloop_stop(loop_);
-        loop_ = NULL;
+        hloop_stop(loop);
     }
 
     void pause() {
-        if (loop_ == NULL) return;
+        hloop_t* loop = loop_.load();
+        if (loop == NULL) return;
         if (isRunning()) {
-            hloop_pause(loop_);
+            hloop_pause(loop);
             setStatus(kPause);
         }
     }
 
     void resume() {
-        if (loop_ == NULL) return;
+        hloop_t* loop = loop_.load();
+        if (loop == NULL) return;
         if (isPause()) {
-            hloop_resume(loop_);
+            hloop_resume(loop);
             setStatus(kRunning);
         }
     }
 
     // Timer interfaces: setTimer, killTimer, resetTimer
     TimerID setTimer(int timeout_ms, TimerCallback cb, uint32_t repeat = INFINITE, TimerID timerID = INVALID_TIMER_ID) {
-        if (loop_ == NULL) return INVALID_TIMER_ID;
+        hloop_t* loop = loop_.load();
+        if (loop == NULL) return INVALID_TIMER_ID;
         assertInLoopThread();
-        htimer_t* htimer = htimer_add(loop_, onTimer, timeout_ms, repeat);
+        htimer_t* htimer = htimer_add(loop, onTimer, timeout_ms, repeat);
         assert(htimer != NULL);
         if (timerID == INVALID_TIMER_ID) {
             timerID = generateTimerID();
@@ -128,7 +137,7 @@ public:
 
     // setTimerInLoop thread-safe
     TimerID setTimerInLoop(int timeout_ms, TimerCallback cb, uint32_t repeat = INFINITE, TimerID timerID = INVALID_TIMER_ID) {
-        if (loop_ == NULL) return INVALID_TIMER_ID;
+        if (loop_.load() == NULL) return INVALID_TIMER_ID;
         if (timerID == INVALID_TIMER_ID) {
             timerID = generateTimerID();
         }
@@ -171,8 +180,9 @@ public:
     }
 
     long tid() {
-        if (loop_ == NULL) return hv_gettid();
-        return hloop_tid(loop_);
+        hloop_t* loop = loop_.load();
+        if (loop == NULL) return hv_gettid();
+        return hloop_tid(loop);
     }
 
     // DNS interfaces: resolveDns, cancelDns (mirror setTimer/killTimer).
@@ -181,10 +191,11 @@ public:
     // cancelDns() a safe no-op. @cb runs in the loop thread.
     // NOTE: must be called from the loop thread.
     DnsID resolveDns(const char* host, DnsCallback cb, const hdns_setting_t* opt = NULL) {
-        if (loop_ == NULL) return INVALID_DNS_ID;
+        hloop_t* loop = loop_.load();
+        if (loop == NULL) return INVALID_DNS_ID;
         assertInLoopThread();
         DnsID dnsID = generateDnsID();
-        hdns_t* q = hdns_resolve_ex(loop_, host, opt, onDnsResolved, this);
+        hdns_t* q = hdns_resolve_ex(loop, host, opt, onDnsResolved, this);
         if (q == NULL) return INVALID_DNS_ID;
         // stash the DnsID in the query's event_id so completion can find us.
         hevent_set_id(q, dnsID);
@@ -204,8 +215,9 @@ public:
     }
 
     bool isInLoopThread() {
-        if (loop_ == NULL) return false;
-        return hv_gettid() == hloop_tid(loop_);
+        hloop_t* loop = loop_.load();
+        if (loop == NULL) return false;
+        return hv_gettid() == hloop_tid(loop);
     }
 
     void assertInLoopThread() {
@@ -228,7 +240,8 @@ public:
     }
 
     void postEvent(EventCallback cb) {
-        if (loop_ == NULL) return;
+        hloop_t* loop = loop_.load();
+        if (loop == NULL) return;
 
         EventPtr ev = std::make_shared<Event>(cb);
         hevent_set_userdata(&ev->event, this);
@@ -238,7 +251,7 @@ public:
         customEvents.push(ev);
         mutex_.unlock();
 
-        hloop_post_event(loop_, &ev->event);
+        hloop_post_event(loop, &ev->event);
     }
 
 private:
@@ -302,7 +315,7 @@ private:
 public:
     std::atomic<uint32_t>       connectionNum;  // for LB_LeastConnections
 private:
-    hloop_t*                    loop_;
+    std::atomic<hloop_t*>       loop_;
     bool                        is_loop_owner;
     std::mutex                  mutex_;
     std::queue<EventPtr>        customEvents;   // GUAREDE_BY(mutex_)
