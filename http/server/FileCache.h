@@ -48,7 +48,8 @@ typedef struct file_cache_s {
 
     bool is_complete() {
         if(S_ISDIR(st.st_mode)) return filebuf.len > 0;
-        return filebuf.len == st.st_size;
+        // base is NULL until the file is read, the length alone can't tell for an empty file
+        return filebuf.base && filebuf.len == st.st_size;
     }
 
     void resize_buf(int filesize) {
